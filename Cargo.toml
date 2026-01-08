@@ -1,0 +1,42 @@
+[package]
+name = "blaze-editor"
+version = "0.1.0"
+edition = "2021"
+author = ["Akshat Mittal <akshatmittal2506@gmail.com>"]
+
+[dependencies]
+eframe = "0.24"
+egui = "0.24"
+egui_extras = "0.24"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+syntect = "5.1"
+notify = "6.1"
+notify-debouncer-mini = "0.4"
+walkdir = "2.4"
+regex = "1.10"
+chrono = "0.4"
+rfd = "0.12"
+clap = { version = "4.4", features = ["derive"] }
+directories = "5.0"
+ropey = "1.6"
+tree-sitter = "0.20"
+tree-sitter-rust = "0.20"
+tree-sitter-javascript = "0.20"
+tree-sitter-typescript = "0.20"
+tree-sitter-python = "0.20"
+tree-sitter-json = "0.20"
+tree-sitter-markdown = "0.7.1"
+tower-lsp = "0.20"
+lsp-types = "0.94"
+tokio = { version = "1.35", features = ["full"] }
+pulldown-cmark = "0.9"
+git2 = "0.18"
+fuzzy-matcher = "0.3"
+unicode-segmentation = "1.10"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
