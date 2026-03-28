@@ -72,7 +72,7 @@ fn main() -> Result<(), eframe::Error> {
     )
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct Cursor {
     line: usize,
     col: usize,
@@ -84,6 +84,7 @@ struct Selection {
     end: Cursor,
 }
 
+#[derive(Clone)]
 struct TextBuffer {
     rope: Rope,
     undo_stack: Vec<Rope>,
@@ -302,7 +303,7 @@ struct BlazeEditor {
     zoom_level: f32,
     auto_save_enabled: bool,
     auto_save_delay: Duration,
-    file_watcher_rx: Option<Receiver<Result<Vec<DebouncedEvent>, Vec<notify::Error>>>>,
+    file_watcher_rx: Option<Receiver<Result<Vec<DebouncedEvent>, notify::Error>>>,
     recent_files: VecDeque<PathBuf>,
     command_palette_open: bool,
     command_palette_query: String,
@@ -395,7 +396,7 @@ impl BlazeEditor {
     }
     
     fn check_file_watcher(&mut self) {
-        if let Some(rx) = &self.file_watcher_rx {
+        if let Some(rx) = self.file_watcher_rx.take() {
             while let Ok(Ok(events)) = rx.try_recv() {
                 for event in events {
                     for path in event.path.iter() {
@@ -411,6 +412,7 @@ impl BlazeEditor {
                 }
                 self.refresh_git_status();
             }
+            self.file_watcher_rx = Some(rx);
         }
     }
     
@@ -615,12 +617,12 @@ impl BlazeEditor {
                 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let matcher = SkimMatcherV2::default();
-                    let mut matches: Vec<(i64, &PathBuf)> = self.all_files_cache
+                    let mut matches: Vec<(i64, PathBuf)> = self.all_files_cache
                         .iter()
                         .filter_map(|path| {
                             let name = path.file_name()?.to_string_lossy();
                             let score = matcher.fuzzy_match(&name, &self.command_palette_query)?;
-                            Some((score, path))
+                            Some((score, path.clone()))
                         })
                         .collect();
                     
@@ -647,16 +649,20 @@ impl BlazeEditor {
     }
     
     fn create_new_file(&mut self) {
-        if let Some(root) = &self.root_dir {
-            if let Some(filename) = rfd::FileDialog::new()
-                .set_directory(root)
-                .save_file() 
-            {
-                let _ = fs::write(&filename, "");
-                self.open_file(filename);
-                self.file_tree = self.build_file_tree(root);
-                self.cache_all_files();
-            }
+        let root = if let Some(root) = &self.root_dir {
+            root.clone()
+        } else {
+            return;
+        };
+
+        if let Some(filename) = rfd::FileDialog::new()
+            .set_directory(&root)
+            .save_file() 
+        {
+            let _ = fs::write(&filename, "");
+            self.open_file(filename);
+            self.file_tree = self.build_file_tree(&root);
+            self.cache_all_files();
         }
     }
 }
@@ -716,9 +722,11 @@ impl eframe::App for BlazeEditor {
                 }
             }
             
-            if cmd && i.key_pressed(Key::Plus) || (cmd && i.key_pressed(Key::Equals)) {
+            /* Zoom in temporarily disabled due to egui version compatibility
+            if cmd && (i.key_pressed(Key::Plus) || i.key_pressed(Key::Equals)) {
                 self.zoom_level = (self.zoom_level + 0.1).min(3.0);
             }
+            */
             if cmd && i.key_pressed(Key::Minus) {
                 self.zoom_level = (self.zoom_level - 0.1).max(0.5);
             }
@@ -965,7 +973,7 @@ impl eframe::App for BlazeEditor {
         
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(tab) = self.tabs.get_mut(self.active_tab) {
-                self.render_editor(ui, tab);
+                Self::render_editor(ui, tab, &self.syntax_set, &self.theme_set, &self.config, self.dark_mode, self.zoom_level);
             } else {
                 ui.centered_and_justified(|ui| {
                     ui.vertical_centered(|ui| {
@@ -1017,9 +1025,17 @@ impl BlazeEditor {
         }
     }
     
-    fn render_editor(&mut self, ui: &mut egui::Ui, tab: &mut EditorTab) {
-        let theme_name = if self.dark_mode { "base16-ocean.dark" } else { "base16-ocean.light" };
-        let theme = &self.theme_set.themes[theme_name];
+    fn render_editor(
+        ui: &mut egui::Ui,
+        tab: &mut EditorTab,
+        syntax_set: &SyntaxSet,
+        theme_set: &ThemeSet,
+        config: &EditorConfig,
+        dark_mode: bool,
+        zoom_level: f32,
+    ) {
+        let theme_name = if dark_mode { "base16-ocean.dark" } else { "base16-ocean.light" };
+        let theme = theme_set.themes[theme_name].clone();
         
         let extension = tab.path.extension()
             .and_then(|s| s.to_str())
@@ -1045,23 +1061,30 @@ impl BlazeEditor {
             
             if extension == "json" {
                 if ui.button("🔧 Format JSON").clicked() {
-                    self.format_json();
+                    let content = tab.buffer.to_string();
+                    if let Ok(json_value) = serde_json::from_str::<serde_json::Value>(&content) {
+                        if let Ok(formatted) = serde_json::to_string_pretty(&json_value) {
+                            tab.buffer = TextBuffer::new(formatted);
+                            tab.modified = true;
+                            tab.last_edit_time = Some(Instant::now());
+                        }
+                    }
                 }
             }
         });
         
         ui.separator();
         
-        let syntax = self.syntax_set.find_syntax_by_extension(extension)
-            .or_else(|| self.syntax_set.find_syntax_by_extension("txt"))
+        let syntax = syntax_set.find_syntax_by_extension(extension)
+            .or_else(|| syntax_set.find_syntax_by_extension("txt"))
             .unwrap();
         
         ui.horizontal(|ui| {
             egui::ScrollArea::vertical()
                 .id_source("editor_scroll")
                 .show(ui, |ui| {
-                    let mut highlighter = HighlightLines::new(syntax, theme);
-                    let font_id = FontId::monospace(self.config.font_size * self.zoom_level);
+                    let mut highlighter = HighlightLines::new(syntax, &theme);
+                    let font_id = FontId::monospace(config.font_size * zoom_level);
                     
                     let line_count = tab.buffer.line_count();
                     for line_num in 0..line_count {
@@ -1070,7 +1093,7 @@ impl BlazeEditor {
                         }
                         
                         ui.horizontal(|ui| {
-                            if self.config.show_line_numbers {
+                            if config.show_line_numbers {
                                 ui.label(
                                     egui::RichText::new(format!("{:4} ", line_num + 1))
                                         .color(Color32::GRAY)
@@ -1079,7 +1102,7 @@ impl BlazeEditor {
                             }
                             
                             let line = tab.buffer.line(line_num);
-                            let ranges = highlighter.highlight_line(&line, &self.syntax_set).unwrap();
+                            let ranges = highlighter.highlight_line(&line, syntax_set).unwrap();
                             
                             for (style, text) in ranges {
                                 let color = Color32::from_rgb(
@@ -1093,7 +1116,7 @@ impl BlazeEditor {
                     }
                 });
             
-            if self.config.show_minimap {
+            if config.show_minimap {
                 egui::ScrollArea::vertical()
                     .id_source("minimap")
                     .max_width(100.0)
@@ -1115,7 +1138,7 @@ impl BlazeEditor {
         let mut content = tab.buffer.to_string();
         let response = ui.add(
             egui::TextEdit::multiline(&mut content)
-                .font(FontId::monospace(self.config.font_size * self.zoom_level))
+                .font(FontId::monospace(config.font_size * zoom_level))
                 .desired_width(f32::INFINITY)
                 .desired_rows(25)
                 .code_editor()
